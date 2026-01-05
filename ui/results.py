@@ -10,6 +10,9 @@ class ResultsScreen(ttk.Frame):
         super().__init__(parent)
         self.app = app
         self._window_id = None
+        self._category_expanded = {}  # Track which categories are expanded
+        self._category_frames = {}    # Store category content frames
+        self._category_buttons = {}   # Store category toggle buttons
         self._build()
 
     def _build(self):
@@ -62,13 +65,12 @@ class ResultsScreen(ttk.Frame):
 
         # Content in scrollable frame
         self._scrollable_frame.columnconfigure(0, weight=1)
-        self._category_stats = ttk.Label(self._scrollable_frame, text="", font=("Segoe UI", 14))
-        self._category_stats.grid(row=0, column=0, sticky='w', pady=5)
-
-        # Reasoning container
-        self._reason_container = ttk.Frame(self._scrollable_frame)
-        self._reason_container.grid(row=1, column=0, sticky='nsew', pady=10)
-        self._scrollable_frame.rowconfigure(1, weight=1)
+        
+        # Categories container (will hold collapsible category sections)
+        self._categories_container = ttk.Frame(self._scrollable_frame)
+        self._categories_container.grid(row=0, column=0, sticky='nsew', pady=10)
+        self._categories_container.columnconfigure(0, weight=1)
+        self._scrollable_frame.rowconfigure(0, weight=1)
 
     # ---------- Mouse wheel helpers ----------
     def _enable_mousewheel(self, widget):
@@ -100,6 +102,29 @@ class ResultsScreen(ttk.Frame):
         elif event.num == 5:  # down
             self._canvas.yview_scroll(1, "units")
 
+    # ---------- Toggle category visibility ----------
+    def _toggle_category(self, category):
+        """Toggle visibility of a category's questions."""
+        is_expanded = self._category_expanded.get(category, False)
+        self._category_expanded[category] = not is_expanded
+        
+        frame = self._category_frames.get(category)
+        btn = self._category_buttons.get(category)
+        
+        if frame:
+            if is_expanded:
+                # Collapse
+                frame.grid_remove()
+                if btn:
+                    current_text = btn.cget("text")
+                    btn.configure(text=current_text.replace("▼", "▶"))
+            else:
+                # Expand
+                frame.grid()
+                if btn:
+                    current_text = btn.cget("text")
+                    btn.configure(text=current_text.replace("▶", "▼"))
+
     # ---------- Populate ----------
     def populate(self):
         session = self.app.session
@@ -116,14 +141,25 @@ class ResultsScreen(ttk.Frame):
                  f"{'🎉 KẾT QUẢ: ĐẬU' if passed else '😢 KẾT QUẢ: RỚT'}"
         )
 
+        # Clear previous content
+        for w in list(self._categories_container.children.values()):
+            w.destroy()
+        
+        self._category_expanded = {}
+        self._category_frames = {}
+        self._category_buttons = {}
+
         # Per-category stats
         stats = session.per_category_stats()
-        lines = [f"  • {cat}: {c}/{t} ({(c/t*100 if t else 0):.1f}%)" for cat, (c, t) in stats.items()]
-        self._category_stats.configure(text="📂 Thống kê theo danh mục:\n" + "\n".join(lines))
-
-        # Clear previous reasonings
-        for w in list(self._reason_container.children.values()):
-            w.destroy()
+        
+        # Group questions by category
+        questions_by_category = {}
+        for i, pq in enumerate(session.questions):
+            src = getattr(pq, "original", {})
+            cat = self._get_field(src, "category") or "N/A"
+            if cat not in questions_by_category:
+                questions_by_category[cat] = []
+            questions_by_category[cat].append((i, pq))
 
         # Optional debug
         if DEBUG_FIRST_ITEM and session.questions:
@@ -133,89 +169,135 @@ class ResultsScreen(ttk.Frame):
             print("[DEBUG] pq.correct_display_letters:", getattr(pq0, "correct_display_letters", None))
             print("[DEBUG] session.answers[0]:", session.answers.get(0, None))
 
-        # Build each question block
-        for i, pq in enumerate(session.questions):
-            chosen_raw = session.answers.get(i, [])
-            chosen_letters = sorted(self._normalize_answers_to_letters(chosen_raw))
-
-            # Extract from pq.original
-            src = getattr(pq, "original", {})
-            q_text = self._get_field(src, "question") or "N/A"
-            reasoning = self._get_field(src, "reasoning") or "N/A"
-            url = self._get_field(src, "link")
-
-            # Determine correct letters
-            actual_letters = sorted(self._get_actual_letters(src, pq))
-
-            # Compare correctness (exact match set-wise)
-            ok = set(chosen_letters) == set(actual_letters)
-
-            # Map letters to texts
-            correct_texts = self._letters_to_texts(actual_letters, pq.display_choices)
-            chosen_texts = self._letters_to_texts(chosen_letters, pq.display_choices)
-
-            # Container for this question
-            block = ttk.Frame(self._reason_container)
-            block.pack(fill='x', expand=True, pady=(4, 6))
-
-            # --- Header row (INLINE, no grid column drift) ---
-            header_prefix_text = (
-                f"Q{i+1}: {'Correct' if ok else 'Incorrect'} | "
-                f"Correct: {', '.join(actual_letters) or 'N/A'} |"
+        # Build collapsible sections for each category
+        row_idx = 0
+        for category in sorted(questions_by_category.keys()):
+            cat_correct, cat_total = stats.get(category, (0, 0))
+            cat_percent = (cat_correct / cat_total * 100) if cat_total else 0
+            
+            # Status indicator
+            if cat_percent >= 80:
+                status_icon = "🟢"
+            elif cat_percent >= 50:
+                status_icon = "🟡"
+            else:
+                status_icon = "🔴"
+            
+            # Category header frame
+            header_frame = ttk.Frame(self._categories_container)
+            header_frame.grid(row=row_idx, column=0, sticky='ew', pady=(5, 0))
+            header_frame.columnconfigure(0, weight=1)
+            
+            # Toggle button for category
+            btn_text = f"▶ {status_icon} {category} - {cat_correct}/{cat_total} ({cat_percent:.1f}%)"
+            toggle_btn = ttk.Button(
+                header_frame,
+                text=btn_text,
+                command=lambda c=category: self._toggle_category(c),
+                style="Category.TButton"
             )
-            your_text = f" Your: {', '.join(chosen_letters) or 'N/A'}"
-            your_color = "green" if ok else "red"
+            toggle_btn.grid(row=0, column=0, sticky='ew', padx=5)
+            self._category_buttons[category] = toggle_btn
+            
+            row_idx += 1
+            
+            # Category content frame (initially hidden)
+            content_frame = ttk.Frame(self._categories_container)
+            content_frame.grid(row=row_idx, column=0, sticky='ew', padx=(20, 0))
+            content_frame.columnconfigure(0, weight=1)
+            content_frame.grid_remove()  # Hidden by default
+            self._category_frames[category] = content_frame
+            self._category_expanded[category] = False
+            
+            # Build questions for this category
+            questions = questions_by_category[category]
+            for q_idx, (i, pq) in enumerate(questions):
+                self._build_question_block(content_frame, i, pq, session, q_idx)
+            
+            row_idx += 1
 
-            header_frame = ttk.Frame(block)
-            header_frame.grid(row=0, column=0, sticky='w')
+    def _build_question_block(self, parent, i, pq, session, local_idx):
+        """Build a single question block inside a category."""
+        chosen_raw = session.answers.get(i, [])
+        chosen_letters = sorted(self._normalize_answers_to_letters(chosen_raw))
 
-            ttk.Label(
-                header_frame,
-                text=header_prefix_text,
-                font=("Segoe UI", 12, "bold"),
-                wraplength=0
-            ).pack(side='left')
+        # Extract from pq.original
+        src = getattr(pq, "original", {})
+        q_text = self._get_field(src, "question") or "N/A"
+        reasoning = self._get_field(src, "reasoning") or "N/A"
+        url = self._get_field(src, "link")
 
-            ttk.Label(
-                header_frame,
-                text=your_text,
-                font=("Segoe UI", 12, "bold"),
-                foreground=your_color,
-                wraplength=0
-            ).pack(side='left')
+        # Determine correct letters
+        actual_letters = sorted(self._get_actual_letters(src, pq))
 
-            # Question content
-            ttk.Label(block, text="📋 Câu hỏi:", font=("Segoe UI", 11, "bold")).grid(row=1, column=0, sticky='w', pady=(6, 0))
-            ttk.Label(block, text=q_text, font=("Segoe UI", 11),
-                      wraplength=max(self._canvas.winfo_width(), 900), justify='left').grid(row=2, column=0, sticky='w', padx=(10, 0))
+        # Compare correctness (exact match set-wise)
+        ok = set(chosen_letters) == set(actual_letters)
 
-            # Correct Answer(s) content
-            label_text = "✅ Đáp án đúng:" if len(actual_letters) <= 1 else "✅ Các đáp án đúng:"
-            ttk.Label(block, text=label_text, font=("Segoe UI", 11, "bold")).grid(row=3, column=0, sticky='w', pady=(6, 0))
-            ttk.Label(block, text=("\n".join(correct_texts) if correct_texts else "N/A"), font=("Segoe UI", 11),
-                      wraplength=max(self._canvas.winfo_width(), 900), justify='left').grid(row=4, column=0, sticky='w', padx=(10, 0))
+        # Map letters to texts
+        correct_texts = self._letters_to_texts(actual_letters, pq.display_choices)
+        chosen_texts = self._letters_to_texts(chosen_letters, pq.display_choices)
 
-            # The option(s) you chose (content)
-            your_label = "📝 Bạn đã chọn:" if len(chosen_texts) <= 1 else "📝 Các lựa chọn của bạn:"
-            ttk.Label(block, text=your_label, font=("Segoe UI", 11, "bold")).grid(row=5, column=0, sticky='w', pady=(6, 0))
-            ttk.Label(block, text=("\n".join(chosen_texts) if chosen_texts else "N/A"), font=("Segoe UI", 11),
-                      wraplength=max(self._canvas.winfo_width(), 900), justify='left', foreground=your_color)\
-                .grid(row=6, column=0, sticky='w', padx=(10, 0))
+        # Container for this question
+        block = ttk.Frame(parent)
+        block.pack(fill='x', expand=True, pady=(4, 6))
 
-            # Reasoning
-            ttk.Label(block, text="💡 Giải thích:", font=("Segoe UI", 11, "bold")).grid(row=7, column=0, sticky='w', pady=(6, 0))
-            ttk.Label(block, text=reasoning, font=("Segoe UI", 11),
-                      wraplength=max(self._canvas.winfo_width(), 900), justify='left').grid(row=8, column=0, sticky='w', padx=(10, 0))
+        # --- Header row (INLINE, no grid column drift) ---
+        header_prefix_text = (
+            f"Q{i+1}: {'Correct' if ok else 'Incorrect'} | "
+            f"Correct: {', '.join(actual_letters) or 'N/A'} |"
+        )
+        your_text = f" Your: {', '.join(chosen_letters) or 'N/A'}"
+        your_color = "green" if ok else "red"
 
-            # Read more (if available)
-            if url and isinstance(url, str) and url.strip():
-                ttk.Button(block, text="Read more", command=lambda u=url: self._open_link(u))\
-                    .grid(row=9, column=0, sticky='w', pady=(8, 0))
+        header_frame = ttk.Frame(block)
+        header_frame.grid(row=0, column=0, sticky='w')
 
-            # Separator between question blocks (not after the last one)
-            if i < len(session.questions) - 1:
-                sep = ttk.Separator(self._reason_container, orient='horizontal')
-                sep.pack(fill='x', pady=(10, 10))
+        ttk.Label(
+            header_frame,
+            text=header_prefix_text,
+            font=("Segoe UI", 12, "bold"),
+            wraplength=0
+        ).pack(side='left')
+
+        ttk.Label(
+            header_frame,
+            text=your_text,
+            font=("Segoe UI", 12, "bold"),
+            foreground=your_color,
+            wraplength=0
+        ).pack(side='left')
+
+        # Question content
+        ttk.Label(block, text="📋 Câu hỏi:", font=("Segoe UI", 11, "bold")).grid(row=1, column=0, sticky='w', pady=(6, 0))
+        ttk.Label(block, text=q_text, font=("Segoe UI", 11),
+                  wraplength=max(self._canvas.winfo_width(), 900), justify='left').grid(row=2, column=0, sticky='w', padx=(10, 0))
+
+        # Correct Answer(s) content
+        label_text = "✅ Đáp án đúng:" if len(actual_letters) <= 1 else "✅ Các đáp án đúng:"
+        ttk.Label(block, text=label_text, font=("Segoe UI", 11, "bold")).grid(row=3, column=0, sticky='w', pady=(6, 0))
+        ttk.Label(block, text=("\n".join(correct_texts) if correct_texts else "N/A"), font=("Segoe UI", 11),
+                  wraplength=max(self._canvas.winfo_width(), 900), justify='left').grid(row=4, column=0, sticky='w', padx=(10, 0))
+
+        # The option(s) you chose (content)
+        your_label = "📝 Bạn đã chọn:" if len(chosen_texts) <= 1 else "📝 Các lựa chọn của bạn:"
+        ttk.Label(block, text=your_label, font=("Segoe UI", 11, "bold")).grid(row=5, column=0, sticky='w', pady=(6, 0))
+        ttk.Label(block, text=("\n".join(chosen_texts) if chosen_texts else "N/A"), font=("Segoe UI", 11),
+                  wraplength=max(self._canvas.winfo_width(), 900), justify='left', foreground=your_color)\
+            .grid(row=6, column=0, sticky='w', padx=(10, 0))
+
+        # Reasoning
+        ttk.Label(block, text="💡 Giải thích:", font=("Segoe UI", 11, "bold")).grid(row=7, column=0, sticky='w', pady=(6, 0))
+        ttk.Label(block, text=reasoning, font=("Segoe UI", 11),
+                  wraplength=max(self._canvas.winfo_width(), 900), justify='left').grid(row=8, column=0, sticky='w', padx=(10, 0))
+
+        # Read more (if available)
+        if url and isinstance(url, str) and url.strip():
+            ttk.Button(block, text="Read more", command=lambda u=url: self._open_link(u))\
+                .grid(row=9, column=0, sticky='w', pady=(8, 0))
+
+        # Separator between question blocks
+        sep = ttk.Separator(parent, orient='horizontal')
+        sep.pack(fill='x', pady=(10, 10))
 
     # ---------- Helpers ----------
     def _get_field(self, src, key, default=None):
