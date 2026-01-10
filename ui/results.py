@@ -15,6 +15,10 @@ class ResultsScreen(ttk.Frame):
         self._category_buttons = {}   # Store category toggle buttons
         self._build()
 
+    def _is_exam_mode(self) -> bool:
+        """Check if current session was exam mode."""
+        return self.app.settings.data.get('exam_mode', 'exam') == 'exam'
+
     def _build(self):
         self.columnconfigure(0, weight=1)
 
@@ -58,10 +62,14 @@ class ResultsScreen(ttk.Frame):
         # Enable wheel scrolling when hovering the scrollable content
         self._enable_mousewheel(self._scrollable_frame)
 
-        # Back button
-        self._back_btn = ttk.Button(self, text="🏠 Quay về Menu chính",
+        # Back button frame
+        self._btn_frame = ttk.Frame(self)
+        self._btn_frame.grid(row=3, column=0, columnspan=2, pady=10, sticky='ew')
+        self._btn_frame.columnconfigure(0, weight=1)
+        
+        self._back_btn = ttk.Button(self._btn_frame, text="🏠 Quay về Menu chính",
                                     command=lambda: self.app.show_screen('landing'))
-        self._back_btn.grid(row=3, column=0, columnspan=2, pady=10, sticky='ew')
+        self._back_btn.grid(row=0, column=0, pady=10)
 
         # Content in scrollable frame
         self._scrollable_frame.columnconfigure(0, weight=1)
@@ -133,13 +141,42 @@ class ResultsScreen(ttk.Frame):
         elapsed = self._format_timer(session.elapsed())
         passed = percent >= self.app.settings.data.get('pass_percent', 70)
         bank_name = self.app.bank_name
-
-        self._summary.configure(
-            text=f"📚 Bộ đề: {bank_name}\n"
-                 f"📊 Điểm số: {correct}/{total} ({percent:.1f}%)\n"
-                 f"⏱️ Thời gian: {elapsed}\n"
-                 f"{'🎉 KẾT QUẢ: ĐẬU' if passed else '😢 KẾT QUẢ: RỚT'}"
-        )
+        
+        # Determine mode text
+        is_exam = self._is_exam_mode()
+        mode_text = "Thi thử" if is_exam else "Luyện tập"
+        
+        # Build summary text based on mode
+        if is_exam:
+            self._summary.configure(
+                text=f"📚 Bộ đề: {bank_name}\n"
+                     f"📋 Chế độ: {mode_text}\n"
+                     f"📊 Điểm số: {correct}/{total} ({percent:.1f}%)\n"
+                     f"⏱️ Thời gian: {elapsed}\n"
+                     f"{'🎉 KẾT QUẢ: ĐẬU' if passed else '😢 KẾT QUẢ: RỚT'}"
+            )
+        else:
+            self._summary.configure(
+                text=f"📚 Bộ đề: {bank_name}\n"
+                     f"📋 Chế độ: {mode_text}\n"
+                     f"📊 Điểm số: {correct}/{total} ({percent:.1f}%)\n"
+                     f"⏱️ Thời gian: {elapsed}"
+            )
+        
+        # Update buttons based on mode
+        for w in list(self._btn_frame.children.values()):
+            w.destroy()
+        
+        if is_exam:
+            # Exam mode - just back button
+            self._back_btn = ttk.Button(self._btn_frame, text="🏠 Quay về Menu chính",
+                                        command=lambda: self.app.show_screen('landing'))
+            self._back_btn.grid(row=0, column=0, pady=10, padx=20)
+        else:
+            # Practice mode - back button only (restart is handled in exam screen)
+            self._back_btn = ttk.Button(self._btn_frame, text="🏠 Quay về Menu chính",
+                                        command=lambda: self.app.show_screen('landing'))
+            self._back_btn.grid(row=0, column=0, pady=10, padx=20)
 
         # Clear previous content
         for w in list(self._categories_container.children.values()):

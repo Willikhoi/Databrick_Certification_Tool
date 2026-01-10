@@ -15,19 +15,32 @@ class PreparedQuestion:
         return self.original.is_multi()
 
 class ExamSession:
-    def __init__(self, questions: List[Question], num_questions: int):
+    def __init__(self, questions: List[Question], num_questions: int, time_limit_minutes: Optional[int] = None):
         if num_questions > len(questions):
             num_questions = len(questions)
         sampled = random.sample(questions, num_questions)
+        self.all_questions = questions  # Keep reference to all questions for practice restart
+        self.num_questions = num_questions
         self.questions: List[PreparedQuestion] = [self._prepare(q) for q in sampled]
         self.current_index: int = 0
         self.answers: Dict[int, List[str]] = {i: [] for i in range(len(self.questions))}
         self._start_monotonic: Optional[float] = None
         self._paused_accum: float = 0.0
         self._pause_started: Optional[float] = None
+        self.time_limit_seconds: Optional[float] = time_limit_minutes * 60 if time_limit_minutes else None
 
     def start(self):
         self._start_monotonic = time.monotonic()
+
+    def restart_with_shuffle(self):
+        """Restart the session with reshuffled questions (for practice mode)."""
+        sampled = random.sample(self.all_questions, self.num_questions)
+        self.questions = [self._prepare(q) for q in sampled]
+        self.current_index = 0
+        self.answers = {i: [] for i in range(len(self.questions))}
+        self._start_monotonic = time.monotonic()
+        self._paused_accum = 0.0
+        self._pause_started = None
 
     def pause(self):
         if self._pause_started is None:
@@ -48,6 +61,20 @@ class ExamSession:
         if self._pause_started is not None:
             return (self._pause_started - self._start_monotonic) - self._paused_accum
         return (now - self._start_monotonic) - self._paused_accum
+
+    def remaining_time(self) -> Optional[float]:
+        """Return remaining time in seconds, or None if no time limit."""
+        if self.time_limit_seconds is None:
+            return None
+        elapsed = self.elapsed()
+        remaining = self.time_limit_seconds - elapsed
+        return max(0, remaining)
+
+    def is_time_up(self) -> bool:
+        """Check if time limit has been exceeded."""
+        if self.time_limit_seconds is None:
+            return False
+        return self.elapsed() >= self.time_limit_seconds
 
     def _prepare(self, q: Question) -> PreparedQuestion:
         # Assign letters AFTER optional shuffle and map correct answers accordingly
