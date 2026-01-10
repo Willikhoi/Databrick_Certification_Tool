@@ -46,11 +46,23 @@ class ExamScreen(ttk.Frame):
         self._feedback_frame = None
         self._icon_overlay = None
         
+        # Practice mode completion tracking
+        self._practice_completed = False
+        self._practice_end_frame = None
+        
         self._build()
         self.bind("<Configure>", self._on_resize)
         # Keyboard navigation
         self.bind_all('<Left>', lambda e: self._prev())
         self.bind_all('<Right>', lambda e: self._next())
+
+    def _is_practice_mode(self) -> bool:
+        """Check if current session is in practice mode."""
+        return self.app.settings.data.get('exam_mode', 'exam') == 'practice'
+    
+    def _is_sound_enabled(self) -> bool:
+        """Check if sound effects are enabled."""
+        return self.app.settings.data.get('sound_enabled', True)
 
     def on_show(self):
         # Called by App.show_screen when this screen is raised
@@ -59,6 +71,11 @@ class ExamScreen(ttk.Frame):
             return
         # Reset tracking for new exam
         self._answer_submitted = {}
+        self._practice_completed = False
+        # Clear any practice end frame
+        if self._practice_end_frame:
+            self._practice_end_frame.destroy()
+            self._practice_end_frame = None
         self._refresh_content()
         if not self._timer_running:
             self._timer_running = True
@@ -174,8 +191,36 @@ class ExamScreen(ttk.Frame):
 
     def _tick_timer(self):
         if getattr(self.app, 'session', None) is not None and not self.app.session.is_paused():
-            self._status_labels['timer'].configure(text=f"⏱️ {self._format_timer(self.app.session.elapsed())}")
+            session = self.app.session
+            
+            # Check if in exam mode with time limit
+            if not self._is_practice_mode() and session.time_limit_seconds:
+                remaining = session.remaining_time()
+                if remaining is not None:
+                    if remaining <= 0 and not self._practice_completed:
+                        # Time's up - auto submit
+                        self._status_labels['timer'].configure(text="⏱️ Hết giờ!", foreground="red")
+                        self._auto_submit_on_timeout()
+                        return
+                    else:
+                        # Show remaining time with color warning
+                        timer_text = f"⏱️ Còn lại: {self._format_timer(remaining)}"
+                        if remaining <= 60:
+                            self._status_labels['timer'].configure(text=timer_text, foreground="red")
+                        elif remaining <= 300:
+                            self._status_labels['timer'].configure(text=timer_text, foreground="orange")
+                        else:
+                            self._status_labels['timer'].configure(text=timer_text, foreground="black")
+            else:
+                # Practice mode - show elapsed time
+                self._status_labels['timer'].configure(text=f"⏱️ {self._format_timer(session.elapsed())}", foreground="black")
+        
         self.after(500, self._tick_timer)
+
+    def _auto_submit_on_timeout(self):
+        """Auto-submit when time runs out in exam mode."""
+        messagebox.showinfo("Hết giờ", "Thời gian làm bài đã hết! Bài thi sẽ được nộp tự động.")
+        self._do_submit(skip_confirmation=True)
 
     def _refresh_content(self):
         self._has_scrolled_to_bottom = False
@@ -240,16 +285,24 @@ class ExamScreen(ttk.Frame):
                 if already_answered:
                     rb.configure(state='disabled')
         
-        # Show feedback if already answered
-        if already_answered:
+        # Show feedback if already answered (only in practice mode)
+        if already_answered and self._is_practice_mode():
             self._show_feedback_for_current()
         
         # Update navigation buttons
         self._prev_btn.state(['!disabled'] if idx > 0 else ['disabled'])
         
-        # Change Next to Submit on last question
+        # Change Next button based on mode and position
         if idx >= total - 1:
-            self._next_btn.configure(text="✅ Nộp bài", command=self._submit)
+            if self._is_practice_mode():
+                # In practice mode, last question doesn't need submit button
+                # The options will appear after answering
+                self._next_btn.configure(text="Câu tiếp ➡️", command=self._next)
+                self._next_btn.state(['disabled'])  # Disable since there's no next
+            else:
+                # In exam mode, show submit button
+                self._next_btn.configure(text="✅ Nộp bài", command=self._submit)
+                self._next_btn.state(['!disabled'])
         else:
             self._next_btn.configure(text="Câu tiếp ➡️", command=self._next)
             self._next_btn.state(['!disabled'])
@@ -271,17 +324,24 @@ class ExamScreen(ttk.Frame):
         # Check if answer is complete (at least one selected)
         answers = session.answers.get(idx, [])
         if answers:
-            # Mark as submitted
-            self._answer_submitted[idx] = True
-            
-            # Show feedback
-            self._show_feedback_for_current()
-            
-            # Disable answer widgets
-            for child in self._answers_frame.winfo_children():
-                for sub in child.winfo_children():
-                    if isinstance(sub, (ttk.Checkbutton, ttk.Radiobutton)):
-                        sub.configure(state='disabled')
+            # Only auto-show feedback in practice mode
+            if self._is_practice_mode():
+                # Mark as submitted
+                self._answer_submitted[idx] = True
+                
+                # Show feedback
+                self._show_feedback_for_current()
+                
+                # Disable answer widgets
+                for child in self._answers_frame.winfo_children():
+                    for sub in child.winfo_children():
+                        if isinstance(sub, (ttk.Checkbutton, ttk.Radiobutton)):
+                            sub.configure(state='disabled')
+                
+                # Check if this is the last question in practice mode
+                if idx >= len(session.questions) - 1:
+                    self._show_practice_end_options()
+            # In exam mode, just save the answer without showing feedback
 
     def _show_feedback_for_current(self):
         """Show result and explanation for current question."""
@@ -297,18 +357,28 @@ class ExamScreen(ttk.Frame):
         for w in list(self._feedback_frame.children.values()):
             w.destroy()
         
-        # Play sound and show icon
-        if is_correct:
-            sound_path, icon = play_random_sound("correct")
-            result_text = "✅ CHÍNH XÁC!"
-            result_color = "green"
+        # Play sound and show icon only if enabled
+        icon = None
+        if self._is_sound_enabled():
+            if is_correct:
+                sound_path, icon = play_random_sound("correct")
+                result_text = "✅ CHÍNH XÁC!"
+                result_color = "green"
+            else:
+                sound_path, icon = play_random_sound("incorrect")
+                result_text = "❌ SAI RỒI!"
+                result_color = "red"
+            
+            # Show overlay icon
+            self._show_icon_overlay(icon)
         else:
-            sound_path, icon = play_random_sound("incorrect")
-            result_text = "❌ SAI RỒI!"
-            result_color = "red"
-        
-        # Show overlay icon
-        self._show_icon_overlay(icon)
+            # No sound - just show text feedback
+            if is_correct:
+                result_text = "✅ CHÍNH XÁC!"
+                result_color = "green"
+            else:
+                result_text = "❌ SAI RỒI!"
+                result_color = "red"
         
         # Result label
         result_label = ttk.Label(
@@ -359,6 +429,9 @@ class ExamScreen(ttk.Frame):
 
     def _show_icon_overlay(self, icon: str):
         """Show a large icon overlay in the center of the screen."""
+        if not icon:
+            return
+            
         # Remove existing overlay
         if self._icon_overlay:
             try:
@@ -411,6 +484,78 @@ class ExamScreen(ttk.Frame):
                 pass
             self._icon_overlay = None
 
+    def _show_practice_end_options(self):
+        """Show options at the end of practice mode: Restart or End."""
+        self._practice_completed = True
+        
+        # Clear existing practice end frame if any
+        if self._practice_end_frame:
+            self._practice_end_frame.destroy()
+        
+        # Create frame for end options at the bottom of feedback
+        self._practice_end_frame = ttk.Frame(self._feedback_frame)
+        self._practice_end_frame.grid(row=10, column=0, pady=30, sticky="ew")
+        
+        # Completion message
+        complete_label = ttk.Label(
+            self._practice_end_frame,
+            text="🎉 Bạn đã hoàn thành tất cả câu hỏi!",
+            font=("Segoe UI", 14, "bold"),
+            foreground="green"
+        )
+        complete_label.grid(row=0, column=0, columnspan=2, pady=10)
+        
+        # Show score summary
+        session = self.app.session
+        correct, total = session.score()
+        percent = (correct / total) * 100 if total else 0
+        
+        score_label = ttk.Label(
+            self._practice_end_frame,
+            text=f"📊 Điểm số: {correct}/{total} ({percent:.1f}%)",
+            font=("Segoe UI", 12)
+        )
+        score_label.grid(row=1, column=0, columnspan=2, pady=5)
+        
+        # Buttons
+        btn_frame = ttk.Frame(self._practice_end_frame)
+        btn_frame.grid(row=2, column=0, columnspan=2, pady=15)
+        
+        restart_btn = ttk.Button(
+            btn_frame,
+            text="🔄 Luyện tập lại",
+            command=self._restart_practice
+        )
+        restart_btn.grid(row=0, column=0, padx=15, ipadx=10, ipady=5)
+        Tooltip(restart_btn, "Trộn lại câu hỏi và bắt đầu luyện tập mới")
+        
+        end_btn = ttk.Button(
+            btn_frame,
+            text="🏠 Kết thúc",
+            command=self._end_practice
+        )
+        end_btn.grid(row=0, column=1, padx=15, ipadx=10, ipady=5)
+        Tooltip(end_btn, "Quay về menu chính")
+
+    def _restart_practice(self):
+        """Restart practice with reshuffled questions."""
+        self._hide_icon_overlay()
+        if self._practice_end_frame:
+            self._practice_end_frame.destroy()
+            self._practice_end_frame = None
+        self._practice_completed = False
+        self._answer_submitted = {}
+        self.app.restart_practice()
+
+    def _end_practice(self):
+        """End practice and return to main menu."""
+        self._hide_icon_overlay()
+        if self._practice_end_frame:
+            self._practice_end_frame.destroy()
+            self._practice_end_frame = None
+        self._practice_completed = False
+        self.app.show_screen('landing')
+
     def _update_scroll_hint(self):
         self.update_idletasks()
         req_h = self._qa_container.winfo_reqheight()
@@ -435,11 +580,16 @@ class ExamScreen(ttk.Frame):
             return
         self._persist_answer()
         
-        # Check if current question answered
+        # Check if current question answered (only warn in practice mode if not answered)
         idx = s.current_index
-        if not self._answer_submitted.get(idx, False):
-            if not messagebox.askyesno("Cảnh báo", "Bạn chưa trả lời câu hỏi này. Bạn có muốn bỏ qua?"):
-                return
+        if self._is_practice_mode():
+            # In practice mode, must answer before proceeding
+            if not self._answer_submitted.get(idx, False):
+                if not messagebox.askyesno("Cảnh báo", "Bạn chưa trả lời câu hỏi này. Bạn có muốn bỏ qua?"):
+                    return
+        else:
+            # In exam mode, just mark as visited (no auto-feedback)
+            pass
         
         s.current_index += 1
         self._refresh_content()
@@ -485,46 +635,49 @@ class ExamScreen(ttk.Frame):
                 self._pause_overlay = None
 
     def _submit(self):
+        """Handle submit button click (exam mode only)."""
+        self._do_submit(skip_confirmation=False)
+    
+    def _do_submit(self, skip_confirmation=False):
+        """Perform the actual submission."""
         s = getattr(self.app, 'session', None)
         if s is None:
             return
         self._persist_answer()
         
-        # Check current question
-        idx = s.current_index
-        if not self._answer_submitted.get(idx, False):
-            answers = s.answers.get(idx, [])
-            if answers:
-                self._answer_submitted[idx] = True
-                self._show_feedback_for_current()
-                # Disable answers
-                for child in self._answers_frame.winfo_children():
-                    for sub in child.winfo_children():
-                        if isinstance(sub, (ttk.Checkbutton, ttk.Radiobutton)):
-                            sub.configure(state='disabled')
+        # In exam mode, count questions with answers (not necessarily submitted with feedback)
+        unanswered = []
+        for i in range(len(s.questions)):
+            answers = s.answers.get(i, [])
+            if not answers:
+                unanswered.append(i + 1)
         
-        # Count unanswered
-        unanswered = [i+1 for i in range(len(s.questions)) if not self._answer_submitted.get(i, False)]
-        if unanswered:
-            msg = f"Bạn có chắc muốn nộp bài? Các câu {', '.join(map(str, unanswered))} chưa được trả lời!"
+        if not skip_confirmation:
+            if unanswered:
+                msg = f"Bạn có chắc muốn nộp bài? Các câu {', '.join(map(str, unanswered))} chưa được trả lời!"
+            else:
+                msg = "Bạn có chắc muốn nộp bài?"
+            
+            if not messagebox.askyesno("Nộp bài", msg):
+                return
+        
+        # Play outtro sound only if enabled
+        sound_path = None
+        icon = "🏆"
+        if self._is_sound_enabled():
+            sound_path, icon = play_random_sound("outtro")
+            # Get delay based on which outro song is playing
+            delay_ms = get_outro_delay(sound_path)
+            print(f"[DEBUG] Outro: {sound_path.name if sound_path else 'None'}, delay: {delay_ms}ms")
+            
+            # Show motivational message fullscreen immediately
+            self._show_motivational_screen(icon)
+            
+            # Delay to let sound play, then show results
+            self.after(delay_ms, lambda: self._finish_and_show_results())
         else:
-            msg = "Bạn có chắc muốn nộp bài?"
-        
-        if not messagebox.askyesno("Nộp bài", msg):
-            return
-        
-        # Play outtro sound
-        sound_path, icon = play_random_sound("outtro")
-        
-        # Get delay based on which outro song is playing
-        delay_ms = get_outro_delay(sound_path)
-        print(f"[DEBUG] Outro: {sound_path.name if sound_path else 'None'}, delay: {delay_ms}ms")
-        
-        # Show motivational message fullscreen immediately
-        self._show_motivational_screen(icon)
-        
-        # Delay to let sound play, then show results
-        self.after(delay_ms, lambda: self._finish_and_show_results())
+            # No sound - go directly to results
+            self._finish_and_show_results()
 
     def _show_motivational_screen(self, icon: str):
         """Show fullscreen motivational message with icon."""

@@ -73,10 +73,22 @@ class App:
             messagebox.showerror("Lỗi", "Không tìm thấy câu hỏi nào trong bộ đề!")
             return
         
-        self.session = ExamSession(filtered, num_q)
+        # Get time limit for exam mode
+        exam_mode = self.settings.data.get('exam_mode', 'exam')
+        time_limit = None
+        if exam_mode == 'exam':
+            time_limit = self.settings.data.get('time_limit_minutes', 90)
+        
+        self.session = ExamSession(filtered, num_q, time_limit_minutes=time_limit)
         self.session.start()
         self.bank_name = path.name
         self.show_screen('exam')
+
+    def restart_practice(self):
+        """Restart practice mode with reshuffled questions."""
+        if self.session:
+            self.session.restart_with_shuffle()
+            self.show_screen('exam')
 
     def finish_exam(self):
         self.show_screen('results')
