@@ -5,7 +5,7 @@ import random
 import sys
 import os
 
-from ui.widgets import Tooltip, ScrollableFrame
+from ui.widgets import Tooltip, ScrollableFrame, FormattedTextDisplay
 
 # Import sound manager - add parent directory to path
 _parent_dir = str(Path(__file__).parent.parent)
@@ -125,11 +125,22 @@ class ExamScreen(ttk.Frame):
         self.center.grid(row=2, column=0, sticky="nsew", padx=20, pady=10)
         self._qa_container = self.center.inner
         
-        self._question_message = ttk.Label(
-            self._qa_container, text="", wraplength=800, 
-            font=("Segoe UI", 16, "bold"), anchor='center', justify='center'
+        # Question display with code highlighting
+        self._question_frame = ttk.Frame(self._qa_container)
+        self._question_frame.grid(row=0, column=0, sticky="nsew", pady=10)
+        self._question_frame.columnconfigure(0, weight=1)
+        
+        # Question type hint (multi-choice indicator)
+        self._question_hint = ttk.Label(
+            self._question_frame, text="", 
+            font=("Segoe UI", 12, "italic"),
+            foreground="gray"
         )
-        self._question_message.grid(row=0, column=0, sticky="nsew", pady=10)
+        self._question_hint.grid(row=0, column=0, sticky="w", pady=(0, 5))
+        
+        # Question text with formatting support (bold for question text)
+        self._question_display = FormattedTextDisplay(self._question_frame, bold=True)
+        self._question_display.grid(row=1, column=0, sticky="nsew")
         
         self._answers_frame = ttk.Frame(self._qa_container)
         self._answers_frame.grid(row=1, column=0, sticky="nsew")
@@ -175,8 +186,8 @@ class ExamScreen(ttk.Frame):
         Tooltip(self._pause_btn, "Tạm dừng bộ đếm thời gian. Click lại để tiếp tục.")
 
     def _on_resize(self, event):
+        # Update wraplength for answer labels
         wrap = int(self.winfo_width() * 0.7)
-        self._question_message.configure(wraplength=max(600, wrap))
         for child in self._answers_frame.winfo_children():
             for sub in child.winfo_children():
                 if isinstance(sub, ttk.Label):
@@ -239,9 +250,12 @@ class ExamScreen(ttk.Frame):
         
         # Multi-choice hint
         if pq.is_multi():
-            self._question_message.configure(text=f"(Chọn nhiều đáp án)\n\n{pq.original.question}")
+            self._question_hint.configure(text="(Chọn nhiều đáp án)")
         else:
-            self._question_message.configure(text=pq.original.question)
+            self._question_hint.configure(text="")
+        
+        # Set question text with formatting
+        self._question_display.set_text(pq.original.question)
         
         # Clear answer frame
         for w in list(self._answers_frame.children.values()):
@@ -417,15 +431,10 @@ class ExamScreen(ttk.Frame):
             )
             exp_title.grid(row=3, column=0, pady=(15, 5), sticky="w")
             
-            wrap = int(self.winfo_width() * 0.7)
-            exp_text = ttk.Label(
-                self._feedback_frame,
-                text=reasoning,
-                font=("Segoe UI", 11),
-                wraplength=max(600, wrap),
-                justify='left'
-            )
-            exp_text.grid(row=4, column=0, pady=5, sticky="w", padx=20)
+            # Use FormattedTextDisplay for reasoning with code highlighting (not bold)
+            exp_display = FormattedTextDisplay(self._feedback_frame, bold=False)
+            exp_display.set_text(reasoning)
+            exp_display.grid(row=4, column=0, pady=5, sticky="nsew", padx=20)
 
     def _show_icon_overlay(self, icon: str):
         """Show a large icon overlay in the center of the screen."""
