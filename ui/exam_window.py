@@ -625,8 +625,22 @@ class ExamScreen(ttk.Frame):
             if not self._pause_overlay:
                 self._pause_overlay = ttk.Frame(self)
                 self._pause_overlay.place(relx=0, rely=0, relwidth=1, relheight=1)
-                msg = ttk.Label(self._pause_overlay, text="⏸️ TẠM DỪNG", font=("Segoe UI", 32, "bold"))
-                msg.place(relx=0.5, rely=0.5, anchor='center')
+                
+                # Create a container for pause content
+                pause_container = ttk.Frame(self._pause_overlay)
+                pause_container.place(relx=0.5, rely=0.5, anchor='center')
+                
+                msg = ttk.Label(pause_container, text="⏸️ TẠM DỪNG", font=("Segoe UI", 32, "bold"))
+                msg.pack(pady=20)
+                
+                hint = ttk.Label(pause_container, text="Nhấn nút bên dưới để tiếp tục", font=("Segoe UI", 14))
+                hint.pack(pady=10)
+                
+                resume_btn = ttk.Button(pause_container, text="▶️ Tiếp tục", command=self._pause_resume)
+                resume_btn.pack(pady=20, ipadx=20, ipady=10)
+                
+                # Allow clicking anywhere on overlay to resume
+                self._pause_overlay.bind("<Button-1>", lambda e: self._pause_resume())
         else:
             s.resume()
             self._pause_btn.configure(text="⏸️ Tạm dừng")
